@@ -251,8 +251,12 @@ impl RpcClient {
         // Note that in status display for music, the large image text is
         // also shown under the details line
 
+        // Note: minecraft.wiki links can have a hidden 0-width char for
+        // use in adding a [JE only] superscript, which causes text anchoring
+        // to fail (in Firefox). Account for this by using 2 :text= args
+
         let large_url = format!(
-            "https://minecraft.wiki/w/{}#:~:text={}",
+            "https://minecraft.wiki/w/{0}#:~:text={1}&text={1}%E2%80%8C",
             album.replace(" ", "_"),
             urlencoding::encode(&filename)
         );
