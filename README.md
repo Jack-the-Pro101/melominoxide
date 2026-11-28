@@ -14,4 +14,14 @@ This project is mainly intended for personal use.
 
 - By default, the program exits when the VLC instance it spawned is closed. Set `MELOMINOXIDE_KEEP_ALIVE=1` to keep it running instead.
 
+## Example Start Script
+
+```
+#!/bin/fish
+
+cd "/path/to/binary"
+and nohup ./melominoxide &>/dev/null &
+disown
+```
+
 ##### melo-min-oxide | melody - minecraft - Rust
