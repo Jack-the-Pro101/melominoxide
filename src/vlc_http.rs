@@ -1,6 +1,6 @@
 use reqwest::blocking::Client;
 use serde::Deserialize;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -56,10 +56,10 @@ impl VlcHttpClient {
         &self,
         vlc_path: &str,
         playlist_path: &str,
-    ) -> Result<(), Option<i32>> {
+    ) -> Result<Option<Child>, Option<i32>> {
         if self.check_vlc_running() {
             println!("VLC already running, continuing...");
-            return Ok(());
+            return Ok(None);
         }
 
         println!("VLC not running, spawning...");
@@ -104,7 +104,7 @@ impl VlcHttpClient {
         match Command::new(vlc_path).args(&args).spawn() {
             Ok(child) => {
                 println!("Spawned VLC (pid={})", child.id());
-                Ok(())
+                Ok(Some(child))
             }
             Err(e) => {
                 eprintln!("Failed to spawn VLC: {}", e);
