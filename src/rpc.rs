@@ -1,90 +1,14 @@
-use crate::{songs, vlc_http};
+use std::time::SystemTime;
+
+use crate::{
+    assets::{self, CLIENT_ID},
+    songs, vlc_http,
+};
 
 use discord_rich_presence::{
     DiscordIpc, DiscordIpcClient,
     activity::{self, Activity, Assets, StatusDisplayType},
 };
-use std::time::SystemTime;
-
-// Discord application ID
-const CLIENT_ID: &str = "1350909681681436692";
-
-// My own assets
-const ASSET_MINECRAFT: &str = "mclogo";
-
-// Soundtrack assets
-const ASSET_ALBUM_ALPHA: &str = "vol_alpha";
-const ASSET_ALBUM_BETA: &str = "vol_beta";
-const ASSET_ALBUM_AQUATIC: &str = "vol_c418_aquatic";
-const ASSET_ALBUM_NETHER: &str = "vol_nether";
-const ASSET_ALBUM_CAVES: &str = "vol_caves";
-const ASSET_ALBUM_WILD: &str = "vol_wild";
-const ASSET_ALBUM_TRAILS: &str = "vol_trails";
-const ASSET_ALBUM_TRICKY: &str = "vol_tricky";
-const ASSET_ALBUM_CHASE: &str = "vol_chase";
-const ASSET_ALBUM_CUBED: &str = "vol_cubed";
-
-/// Map album to its Discord Rich Presence asset names.
-/// WARNING: `small_image` can be "" (empty) if no small image is desired,
-/// CHECK FOR THIS BEFORE USING OR DISCORD PRESENCE WILL HANG!
-/// Returns (large_image, small_image)
-fn album_to_asset(album: &String) -> (&'static str, &'static str) {
-    if is_aquatic_album(album) {
-        return (ASSET_ALBUM_AQUATIC, ASSET_MINECRAFT);
-    }
-
-    let large_image = match album.as_str() {
-        "Minecraft - Volume Alpha" => ASSET_ALBUM_ALPHA,
-        "Minecraft - Volume Beta" => ASSET_ALBUM_BETA,
-        "Minecraft: Nether Update (Original Game Soundtrack)" => ASSET_ALBUM_NETHER,
-        "Minecraft: Caves & Cliffs (Original Game Soundtrack)" => ASSET_ALBUM_CAVES,
-        "Minecraft: The Wild Update (Original Game Soundtrack)" => ASSET_ALBUM_WILD,
-        "Minecraft: Trails & Tales (Original Game Soundtrack)" => ASSET_ALBUM_TRAILS,
-        "Minecraft: Tricky Trials (Original Game Soundtrack)" => ASSET_ALBUM_TRICKY,
-        "Minecraft: Chase the Skies (Original Game Soundtrack)" => ASSET_ALBUM_CHASE,
-        "Minecraft: Chaos Cubed (Original Game Soundtrack)" => ASSET_ALBUM_CUBED,
-        _ => ASSET_MINECRAFT,
-    };
-
-    (
-        large_image,
-        match large_image {
-            ASSET_MINECRAFT => "",
-            _ => ASSET_MINECRAFT,
-        },
-    )
-}
-
-fn is_aquatic_album(album: &String) -> bool {
-    match album.as_str() {
-        "Axolotl" | "Dragon Fish" | "Shuniji" => true,
-        _ => false,
-    }
-}
-
-fn special_case_aquatic(f: &String) -> String {
-    match is_aquatic_album(f) {
-        true => "Minecraft: Update Aquatic *(Not a real album)*".to_string(),
-        false => f.clone(),
-    }
-}
-
-fn dimension_to_string(dimension: &songs::Dimension) -> &'static str {
-    match dimension {
-        songs::Dimension::Overworld => "Overworld music",
-        songs::Dimension::Nether => "Nether music",
-        songs::Dimension::End => "End music",
-        songs::Dimension::Disc => "Music disc",
-        songs::Dimension::Minecraft => "Minecraft music",
-    }
-}
-
-pub fn epoch_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
-}
 
 struct VlcCache {
     active_media: String,
@@ -97,6 +21,25 @@ pub struct RpcClient {
     vlc_cache: VlcCache,
     client: DiscordIpcClient,
     connected: bool,
+    /// Set when Discord's activity may be out of date (e.g. after a
+    /// reconnect or a failed `set_activity`), forcing the next update
+    /// through even if nothing changed in VLC. Only cleared once an
+    /// update actually succeeds.
+    needs_refresh: bool,
+}
+
+#[derive(PartialEq)]
+pub enum RpcConnectionState {
+    DISCONNECTED,
+    RECONNECTED,
+    CONNECTED,
+}
+
+fn epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 impl RpcClient {
@@ -125,13 +68,15 @@ impl RpcClient {
             },
             client: DiscordIpcClient::new(CLIENT_ID),
             connected: false,
+            needs_refresh: true,
         }
     }
 
-    pub fn update_connected(&mut self, attempt_reconnect: bool) {
+    pub fn update_connected(&mut self, attempt_reconnect: bool) -> RpcConnectionState {
         match self.client.send(serde_json::Value::Null, 3) {
             Ok(_) => {
                 self.connected = true;
+                RpcConnectionState::CONNECTED
             }
             Err(e) => {
                 if self.connected {
@@ -153,8 +98,13 @@ impl RpcClient {
 
                     if self.connected {
                         println!("Reconnected to Discord");
+                        return RpcConnectionState::RECONNECTED;
+                    } else {
+                        return RpcConnectionState::DISCONNECTED;
                     }
                 }
+
+                RpcConnectionState::DISCONNECTED
             }
         }
     }
@@ -167,7 +117,9 @@ impl RpcClient {
     }
 
     pub fn update_rpc(&mut self, state: &vlc_http::VlcState) {
-        self.update_connected(true);
+        if self.update_connected(true) == RpcConnectionState::RECONNECTED {
+            self.needs_refresh = true;
+        }
 
         // Extract metadata
         let meta = state
@@ -185,7 +137,7 @@ impl RpcClient {
         let album_raw = meta
             .and_then(|m| m.album.clone())
             .unwrap_or("Album".to_string());
-        let album = special_case_aquatic(&album_raw);
+        let album = assets::special_case_aquatic(&album_raw);
 
         let filename = meta.and_then(|m| m.filename.clone()).unwrap_or_default();
         let song_changed = self.vlc_cache.active_media != filename;
@@ -220,8 +172,12 @@ impl RpcClient {
             self.vlc_cache.last_start_time -= seek_delta.round() as i64;
             self.vlc_cache.last_end_time -= seek_delta.round() as i64;
         } else {
-            if !song_changed && (self.vlc_cache.last_playing == playing) {
+            if !song_changed
+                && (self.vlc_cache.last_playing == playing)
+                && !self.needs_refresh
+            {
                 // Optimization to avoid updating Discord RPC if nothing changed
+                // UNLESS a refresh is pending (e.g. RPC just reconnected)
                 return;
             }
         }
@@ -239,14 +195,14 @@ impl RpcClient {
                 .unwrap_or_default(),
         );
 
-        let (large_image, small_image) = album_to_asset(&album_raw);
+        let (large_image, small_image) = assets::album_to_asset(&album_raw);
 
         // println!(
         //     "Updating Discord activity: {} - {} ({})",
         //     artist, title, album
         // );
 
-        let dimension_annotation = dimension_to_string(&dimension);
+        let dimension_annotation = assets::dimension_to_string(&dimension);
 
         // Note that in status display for music, the large image text is
         // also shown under the details line
@@ -272,7 +228,8 @@ impl RpcClient {
             // The aquatic update did not have an official album, as
             // C418 was only commissioned for some tracks, so we avoid
             // linking an article for it.
-            if large_image != ASSET_MINECRAFT && large_image != ASSET_ALBUM_AQUATIC {
+            if large_image != assets::ASSET_MINECRAFT && large_image != assets::ASSET_ALBUM_AQUATIC
+            {
                 assets = assets.large_url(&large_url);
             }
 
@@ -301,11 +258,13 @@ impl RpcClient {
             false => activity,
         };
 
-        self.client
-            .set_activity(activity)
-            .map_err(|e| {
+        match self.client.set_activity(activity) {
+            Ok(()) => self.needs_refresh = false,
+            Err(e) => {
+                // Retry on the next tick instead of waiting for VLC state to change
                 eprintln!("Failed to set Discord activity: {}", e);
-            })
-            .ok();
+                self.needs_refresh = true;
+            }
+        }
     }
 }

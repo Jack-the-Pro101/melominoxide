@@ -1,3 +1,4 @@
+mod assets;
 mod rpc;
 mod songs;
 mod vlc_http;
